@@ -6,6 +6,8 @@ It does what Trunk Recorder's built-in OpenMHz uploader does.
 
 ## What it needs
 
+- **Trunk Recorder Pro newer than v0.5.3.** This version is built on
+  trunk-recorder-plugin 0.19; for v0.5.3 and earlier, use openmhz 0.1.12.
 - **An OpenMHz system** for each system you upload, and its API key. Set one
   up on [openmhz.com](https://openmhz.com).
 - **An M4A encoder.** OpenMHz takes M4A, not WAV. On macOS one is built in. On
@@ -50,7 +52,7 @@ If OpenMHz can't be reached, the plugin tries the call again after 10 seconds,
 Calls still waiting when recording stops are kept, and sent when it starts
 again. OpenMHz refusing a call (a wrong API key, an unknown system) isn't
 retried: the call is marked failed and the log says why. Calls on talkgroups
-your OpenMHz system ignores are marked skipped.
+your OpenMHz system ignores are marked declined.
 
 ## Sites
 

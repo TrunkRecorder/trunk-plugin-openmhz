@@ -159,7 +159,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openmhz"
-version = "0.1.12"
+version = "0.2.0"
 dependencies = [
  "schemars",
  "serde",
@@ -372,9 +372,9 @@ dependencies = [
 
 [[package]]
 name = "trunk-recorder-plugin"
-version = "0.15.0"
+version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0813a570955d17411506534c7a67f6b72f5a7a1a93f2fe7c2035cfab37e6401c"
+checksum = "d422c3623a95c7997c7e91608beca203824e0cbbf8d38c58da14a1c190daad64"
 dependencies = [
  "schemars",
  "serde",

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0]
+
+- **Calls OpenMHz turns away are counted as declined** (SDK 0.19.0). A call on a talkgroup OpenMHz
+  doesn't take (`Talkgroup does not exist`) is shown as **Declined** on the plugin's card, apart
+  from the calls the plugin skips itself (a talkgroup filter, no audio, shorter than **Shortest
+  upload**), and counts as OpenMHz answering.
+- Built with trunk-recorder-plugin 0.19.0: needs Trunk Recorder Pro newer than v0.5.3 (use 0.1.12
+  with v0.5.3 and earlier).
+
 ## [0.1.12]
 
 - **Short, stable reasons for skipped and failed calls.** Trunk Recorder Pro after 0.5.1 counts a plugin's
