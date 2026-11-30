@@ -69,8 +69,9 @@ fn outcome(status: u16, retry_after: Option<&str>, text: &str, system: &str, ser
     if text.contains("invalid filename") {
         return Attempt::Fail("OpenMHz refused the file: M4A or MP3 only".into());
     }
+    // OpenMHz answered and turned it away, as it means to (it doesn't take that talkgroup).
     if text.contains("Talkgroup does not exist") {
-        return Attempt::Skip("talkgroup unknown to OpenMHz".into());
+        return Attempt::Declined("talkgroup unknown to OpenMHz".into());
     }
     let what = text.trim().lines().next().unwrap_or("").chars().take(200).collect::<String>();
     let why = if what.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {what}") };
@@ -121,7 +122,7 @@ mod tests {
         assert!(matches!(outcome(200, None, "", "dcfd", s), Attempt::Done { url } if url == "https://openmhz.com/system/dcfd"));
         assert!(matches!(outcome(500, None, "API Keys do not match!\n", "dcfd", s), Attempt::Fail(_)));
         assert!(matches!(outcome(500, None, "ShortName does not exist: dcfd\n", "dcfd", s), Attempt::Fail(_)));
-        assert!(matches!(outcome(500, None, "Talkgroup does not exist, skipping.\n", "dcfd", s), Attempt::Skip(_)));
+        assert!(matches!(outcome(500, None, "Talkgroup does not exist, skipping.\n", "dcfd", s), Attempt::Declined(_)));
         assert!(matches!(outcome(500, None, "Error parsing sourcelist", "dcfd", s), Attempt::Retry(_)));
         assert!(matches!(outcome(502, None, "", "dcfd", s), Attempt::Retry(_)));
         assert!(matches!(outcome(404, None, "", "dcfd", s), Attempt::Fail(_)));

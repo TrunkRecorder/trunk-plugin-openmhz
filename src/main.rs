@@ -10,7 +10,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, System, TalkgroupFilter, Talkgroups, format, topic,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, System, TalkgroupFilter, Talkgroups, Topic, format,
 };
 
 use upload::{Upload, Uploader};
@@ -99,7 +99,7 @@ impl Plugin for OpenMhz {
     fn manifest() -> Manifest {
         Manifest {
             name: "OpenMHz".into(),
-            subscribe: vec![topic::CALL_CONCLUDED.into()],
+            subscribe: vec![Topic::CallConcluded],
             audio_formats: vec![format::M4A.into()],
             homepage: "https://openmhz.com".into(),
             // A system can upload to another server (one of its own), and set its own shortest call.
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use trunk_recorder_plugin::testing::{self, MockServer};
-    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, State, SystemInfo};
+    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, State, SystemInfo, SystemKind};
 
     /// OpenMHz as its upload handler answers: key "good" is right for "sys1".
     fn openmhz() -> MockServer {
@@ -489,7 +489,7 @@ mod tests {
         h.systems.push(SystemInfo {
             index: 1,
             short_name: "sys2".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             config: json!({ "apiKey": "good", "systemName": "sys1" }),
             settings: json!({ "minUploadS": 2.0 }),
             ..Default::default()
@@ -517,7 +517,7 @@ mod tests {
         h.systems.push(SystemInfo {
             index: 1,
             short_name: "sys2".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             config: json!({ "apiKey": "good", "systemName": "sys1" }),
             settings: json!({ "server": own.url() }),
             ..Default::default()
