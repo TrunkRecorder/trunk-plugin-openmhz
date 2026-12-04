@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use trunk_recorder_plugin::testing::{self, MockServer};
-    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, State, SystemInfo, SystemKind};
+    use trunk_recorder_plugin::{CallCopy, EXIT_CONFIG, HostMessage, Outcome, SiteInfo, State, SystemInfo, SystemKind};
 
     /// OpenMHz as its upload handler answers: key "good" is right for "sys1".
     fn openmhz() -> MockServer {
@@ -252,7 +252,7 @@ mod tests {
         let call = |tg, heard: &[(u32, &str)]| {
             let mut c = testing::call(&dir, "sys1", tg);
             c.call.site = heard[0].1.into();
-            c.call.sites = heard.iter().map(|&(id, name)| SiteRef { id, name: name.into() }).collect();
+            c.call.copies = heard.iter().map(|&(site_id, site)| CallCopy { site_id, site: site.into(), ..Default::default() }).collect();
             HostMessage::CallConcluded(c)
         };
         testing::run::<OpenMhz>([HostMessage::Hello(h), call(101, &[(7, "north")]), call(102, &[(7, "north"), (8, "south")]), call(103, &[(9, "east")])]);

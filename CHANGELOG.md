@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2]
+
+- Built with trunk-recorder-plugin 0.22.0, which tells a call's sites as its `copies`. A call heard on
+  several sites, a site with its own OpenMHz settings among them, again goes to each site's
+  settings. Needs Trunk Recorder Pro newer than v0.6.2; with v0.6.2 and earlier, such a call goes
+  only to the settings of the site its copy was kept from (use 0.2.1).
+
 ## [0.2.1]
 
 - Built with trunk-recorder-plugin 0.20.0, so it keeps working when a later recorder adds a kind of system,
