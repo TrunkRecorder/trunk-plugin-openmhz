@@ -21,6 +21,8 @@ It does what Trunk Recorder's built-in OpenMHz uploader does.
 |---|---|
 | **Upload server** | Leave it as it is, unless you run your own OpenMHz server. One server for each copy of the plugin: to send a system to another server, add another copy. |
 | **Shortest upload, s** | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own. |
+| **Send system details** | On: tells your own server what each system is (see below). OpenMHz.com is never sent this. A system can set its own. |
+| **Send health reports** | On: every 5 minutes, tells your own server how well each system is heard (see [Health reports](#health-reports)). OpenMHz.com is never sent this. A system can set its own. |
 
 For each system:
 
@@ -47,12 +49,33 @@ names. Nothing else, and nowhere else. A call with no audio (the recorder's
 **Keep calls with no audio** keeps them) or shorter than **Shortest upload**
 is marked skipped, not sent.
 
+A server of your own (an **Upload server** other than OpenMHz.com) is also told,
+once each time recording starts, what kind of system it is and the IDs its
+control channel sends (P25's WACN and System ID, say), so you needn't enter them
+there. A server that doesn't take this ignores it, and calls upload the same. Turn
+it off with **Send system details**.
+
 If OpenMHz can't be reached, the plugin tries the call again after 10 seconds,
 1 minute, 5 minutes and 15 minutes, and shows how many calls are waiting.
 Calls still waiting when recording stops are kept, and sent when it starts
 again. OpenMHz refusing a call (a wrong API key, an unknown system) isn't
 retried: the call is marked failed and the log says why. Calls on talkgroups
 your OpenMHz system ignores are marked declined.
+
+## Health reports
+
+Every 5 minutes, at a random point of its own, each system with an API key sends
+a server of your own (never OpenMHz.com) a
+[node health report](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/docs/api/node-health.md):
+how long it was decoding the control channel, the calls announced and why any
+weren't recorded, the voice frames lost, its radios' dropped samples and
+clipping, and how far off the computer's clock is. Trunk Server Pro shows it on
+the feed's page, and can tell a recorder that's up but quiet from one that's down.
+
+Totals only: no talkgroups, radio IDs, aliases or audio. Site and radio names are
+sent as you named them. A site with an API key of its own is reported with that key
+alone. Reports go on a thread of their own, so uploads never wait on them, and one
+that fails is carried by the next.
 
 ## Sites
 
