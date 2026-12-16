@@ -23,6 +23,7 @@ It does what Trunk Recorder's built-in OpenMHz uploader does.
 | **Shortest upload, s** | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own. |
 | **Send system details** | On: tells your own server what each system is (see below). OpenMHz.com is never sent this. A system can set its own. |
 | **Send health reports** | On: every 5 minutes, tells your own server how well each system is heard (see [Health reports](#health-reports)). OpenMHz.com is never sent this. A system can set its own. |
+| **Send transcripts** | On: sends your own server what was said in each call, when another plugin transcribes them (see [Transcripts](#transcripts)). OpenMHz.com is never sent this. A system can set its own. |
 
 For each system:
 
@@ -76,6 +77,18 @@ Totals only: no talkgroups, radio IDs, aliases or audio. Site and radio names ar
 sent as you named them. A site with an API key of its own is reported with that key
 alone. Reports go on a thread of their own, so uploads never wait on them, and one
 that fails is carried by the next.
+
+## Transcripts
+
+If another plugin transcribes your calls ([Transcribe](https://github.com/TrunkRecorder/trunk-plugin-transcribe), or
+[Whisper](https://github.com/connorjfarrell/trunk-plugin-whisper)), a server of your own (never OpenMHz.com) is sent
+what it heard in each call this plugin uploaded: the text, its language and model, and when in the call each part was
+said. Trunk Server Pro shows it under the call, and uses it for search and keyword alerts. This plugin transcribes
+nothing itself.
+
+A call isn't held back for its transcript, which comes some seconds or minutes later and follows on its own. A
+transcript of a call that wasn't uploaded (another talkgroup, too short) isn't sent. If the server can't be reached,
+transcripts wait and are tried again, and those still waiting when recording stops are sent next time.
 
 ## Sites
 

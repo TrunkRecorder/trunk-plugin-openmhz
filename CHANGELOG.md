@@ -11,7 +11,11 @@
   as the Broadcastify Calls plugin sends: control channel, calls missed, voice lost, radios. Trunk Server Pro shows
   them on the feed's page. A server that doesn't take them is asked less and less often. Turn them off with
   **Send health reports**.
-- Neither is ever sent to OpenMHz.com. Uploads there are exactly as before.
+- **Transcripts to your own server.** With a plugin that transcribes calls (Transcribe, Whisper), what it heard
+  in each call you upload goes to the server too, once the call is up: uploads don't wait for it. Trunk Server Pro
+  shows it under the call, searches it and alerts on it. A server that doesn't take them is asked once each time
+  recording starts. Turn it off with **Send transcripts**.
+- None of these is ever sent to OpenMHz.com. Uploads there are exactly as before.
 
 ## [0.3.0]
 

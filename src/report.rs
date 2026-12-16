@@ -73,7 +73,7 @@ impl Reporter {
                 match uploader.tell(&api_key, &report) {
                     Told::Yes => return host.info(format!("told the server what {name} is: {}", serde_json::to_string(&report).unwrap_or_default())),
                     // It doesn't take reports, or not this one: calls go on without.
-                    Told::No => return,
+                    Told::No | Told::Refused | Told::NotThere => return,
                     Told::Later => {}
                 }
                 let Some(wait) = wait else { return };

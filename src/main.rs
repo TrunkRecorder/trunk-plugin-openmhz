@@ -3,21 +3,23 @@
 
 mod health;
 mod report;
+mod transcripts;
 mod upload;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::health::Recorder;
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Report, Setup, SiteScope, Status, System, SystemKind, TalkgroupFilter, Talkgroups,
-    Topic, Totals, format,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, Product, ProductData, QueueOptions, Report, Setup, SiteScope, Status, System, SystemKind,
+    TalkgroupFilter, Talkgroups, Topic, Totals, Transcript, format,
 };
 
 use report::Reporter;
+use transcripts::Transcripts;
 use upload::{Upload, Uploader};
 
 pub const DEFAULT_SERVER: &str = "https://api.openmhz.com";
@@ -44,11 +46,15 @@ struct Config {
     ///
     /// Every 5 minutes, how well each system is heard, to your own server · never sent to OpenMHz.com
     health_reports: bool,
+    /// Send transcripts
+    ///
+    /// What another plugin heard said in each call, to your own server · never sent to OpenMHz.com
+    transcripts: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { server: DEFAULT_SERVER.into(), min_upload_s: 0.0, system_details: true, health_reports: true }
+        Config { server: DEFAULT_SERVER.into(), min_upload_s: 0.0, system_details: true, health_reports: true, transcripts: true }
     }
 }
 
@@ -91,6 +97,7 @@ struct OpenMhz {
     /// The copy's server.
     uploader: Arc<Uploader>,
     reporter: Reporter,
+    transcripts: Transcripts,
     /// Health reports, a thread of their own (None: no system sends them).
     health: Option<health::Reports>,
 }
@@ -115,12 +122,12 @@ impl Plugin for OpenMhz {
     fn manifest() -> Manifest {
         Manifest {
             name: "OpenMHz".into(),
-            subscribe: vec![Topic::CallConcluded, Topic::Status, Topic::Totals],
+            subscribe: vec![Topic::CallConcluded, Topic::Status, Topic::Totals, Topic::Product(Some(Transcript::KIND.into()))],
             audio_formats: vec![format::M4A.into()],
             homepage: "https://openmhz.com".into(),
-            // A system can set its own shortest call, and whether its details and health are sent.
+            // A system can set its own shortest call, and whether its details, health and transcripts are sent.
             // The server is the copy's: a system that sends to another server is another copy of the plugin.
-            system_overrides: vec!["minUploadS".into(), "systemDetails".into(), "healthReports".into()],
+            system_overrides: vec!["minUploadS".into(), "systemDetails".into(), "healthReports".into(), "transcripts".into()],
             // A site that's an OpenMHz system of its own.
             site_overrides: vec!["apiKey".into(), "systemName".into()],
             ..trunk_recorder_plugin::manifest!()
@@ -146,6 +153,8 @@ impl Plugin for OpenMhz {
         let mut names: HashMap<u32, String> = HashMap::new();
         // The systems whose health is reported.
         let mut health_nodes: Vec<health::Node> = Vec::new();
+        // The systems whose calls' transcripts are sent: the name there, the server and the key.
+        let mut transcript_nodes: Vec<(String, Arc<Uploader>, String)> = Vec::new();
         let recorder = Recorder::of(&setup.host);
         let data_dir = setup.data_dir.clone();
         for s in setup.systems {
@@ -166,6 +175,10 @@ impl Plugin for OpenMhz {
             if sends_health(&s.settings) {
                 health_nodes.extend(health::nodes_of(&s.short_name, node(c, &s.short_name), &sites));
             }
+            if sends_transcripts(&s.settings) {
+                let all = node(c, &s.short_name).into_iter().chain(sites.iter().map(|(_, n)| *n));
+                transcript_nodes.extend(all.map(|(name, key)| (name.to_string(), uploader.clone(), key.to_string())));
+            }
             if s.id != 0 {
                 names.insert(s.id, s.short_name.clone());
             }
@@ -183,6 +196,8 @@ impl Plugin for OpenMhz {
             }
         }
         let health = (!health_nodes.is_empty()).then(|| health::Reports::start(host.clone(), &server, recorder.clone(), health_nodes));
+        let transcripts = Transcripts::start(host.clone(), &data_dir, transcript_nodes);
+        let said = transcripts.clone();
         let uploads = targets.clone();
         let sender = uploader.clone();
         let opts = QueueOptions { threads: UPLOAD_THREADS, noun: "upload", endpoint: Some("OpenMHz".into()), ..QueueOptions::saved_in(&data_dir) };
@@ -225,14 +240,28 @@ impl Plugin for OpenMhz {
                 if nodes.is_empty() {
                     return Attempt::Skip("none of the sites that heard it has an OpenMHz system".into());
                 }
-                Attempt::together(nodes.into_iter().map(|(system, api_key)| sender.upload(&Upload { system, api_key, call: &call.call, audio: m4a })))
+                Attempt::together(nodes.into_iter().map(|(system, api_key)| {
+                    let went = sender.upload(&Upload { system, api_key, call: &call.call, audio: m4a });
+                    if matches!(went, Attempt::Done { .. }) && sends_transcripts(&t.system.settings) {
+                        said.uploaded(sender.server(), system, &call.call);
+                    }
+                    went
+                }))
             },
         );
-        Ok(OpenMhz { queue, uploader, targets, reporter, health })
+        Ok(OpenMhz { queue, uploader, targets, reporter, transcripts, health })
     }
 
     fn call_concluded(&mut self, call: ConcludedCall) -> Report {
         self.queue.push(call)
+    }
+
+    fn product(&mut self, p: Product) {
+        let (Some(call), ProductData::Transcript(t)) = (&p.call, p.data) else { return };
+        let of = |t: &&Target| if call.system_id != 0 { t.system.id == call.system_id } else { t.system.short_name == call.short_name };
+        if self.targets.values().find(of).is_some_and(|t| sends_transcripts(&t.system.settings)) {
+            self.transcripts.said(&p.transmission_id, t);
+        }
     }
 
     fn status(&mut self, status: Status) {
@@ -250,7 +279,9 @@ impl Plugin for OpenMhz {
     }
 
     fn shutdown(&mut self, grace: Duration) {
+        let deadline = Instant::now() + grace.mul_f64(0.9);
         self.queue.shutdown(grace);
+        self.transcripts.shutdown(deadline);
         if let Some(h) = &mut self.health {
             h.stop();
         }
@@ -259,7 +290,7 @@ impl Plugin for OpenMhz {
 
 /// Whether `server` is one of the user's own, not OpenMHz.com (however its address is written).
 /// OpenMHz.com runs the original trunk-server, which takes calls and nothing else: it's sent no
-/// system details and no health reports.
+/// system details, health reports or transcripts.
 fn own_server(server: &str) -> bool {
     let server = server.trim().to_ascii_lowercase();
     let address = server.split_once("://").map_or(server.as_str(), |(_, rest)| rest);
@@ -274,6 +305,10 @@ fn sends_details(c: &Config) -> bool {
 
 fn sends_health(c: &Config) -> bool {
     c.health_reports && own_server(&c.server)
+}
+
+fn sends_transcripts(c: &Config) -> bool {
+    c.transcripts && own_server(&c.server)
 }
 
 /// The OpenMHz system a site's calls go to: its own, else its system's.
@@ -434,7 +469,7 @@ mod tests {
         ] {
             assert!(!own_server(s), "{s}");
             let c = Config { server: s.into(), ..Default::default() };
-            assert!(!sends_details(&c) && !sends_health(&c), "{s}");
+            assert!(!sends_details(&c) && !sends_health(&c) && !sends_transcripts(&c), "{s}");
         }
         for s in ["http://localhost:3000", "https://radio.example/openmhz.com", "https://notopenmhz.com", "https://api.openmhz.com.example"] {
             assert!(own_server(s), "{s}");
@@ -531,6 +566,131 @@ mod tests {
         let mut h = testing::hello(dir, json!({ "server": server }));
         h.systems[0].config = system;
         HostMessage::Hello(h)
+    }
+
+    /// Call `tg` of sys1, by its transmission id.
+    fn heard(dir: &std::path::Path, tg: u32) -> HostMessage {
+        let mut c = testing::call(dir, "sys1", tg);
+        c.call.transmission_id = format!("sys1-{tg}");
+        HostMessage::CallConcluded(c)
+    }
+
+    /// What another plugin made of call `tg`, as the recorder sends it on.
+    fn said(tg: u32, text: &str) -> HostMessage {
+        let call = trunk_recorder_plugin::ProductCall { short_name: "sys1".into(), talkgroup: tg, ..Default::default() };
+        let t = Transcript { text: text.into(), model: "nova-3".into(), ..Default::default() };
+        HostMessage::Product(Product { by: "transcribe".into(), call: Some(call), ..Product::of(format!("sys1-{tg}"), t) })
+    }
+
+    /// Transcripts sent: (key, talkgroup, text).
+    fn transcripts(server: &MockServer) -> Vec<(String, u64, String)> {
+        let sent = server.requests().into_iter().filter(|r| r.path == "/v1/ingest/transcript").map(|r| {
+            let v: Value = serde_json::from_slice(&r.body).unwrap();
+            let key = r.header("authorization").unwrap_or_default().replace("Bearer ", "");
+            (key, v["channel"]["ref"].as_u64().unwrap(), v["transcript"]["text"].as_str().unwrap().to_string())
+        });
+        let mut sent: Vec<_> = sent.collect();
+        sent.sort();
+        sent
+    }
+
+    /// Whichever is first waits for the other, and a call that isn't uploaded keeps its transcript here.
+    #[test]
+    fn a_transcript_goes_once_its_call_is_up() {
+        let (dir, server) = (testing::temp_dir("openmhz-said"), MockServer::start(|_| (200, "{}".into())));
+        let system = json!({ "apiKey": "good", "talkgroupMode": "allBut", "talkgroupDeny": ["103"] });
+        let messages = [
+            heard(&dir, 101),
+            said(101, "After."),
+            said(102, "Before."),
+            heard(&dir, 102),
+            heard(&dir, 103),
+            said(103, "Filtered."),
+            said(101, "After."),
+            said(104, " "),
+        ];
+        testing::run::<OpenMhz>(std::iter::once(hello(&dir, server.url(), system)).chain(messages));
+        assert_eq!(transcripts(&server), [("good".into(), 101, "After.".into()), ("good".into(), 102, "Before.".into())]);
+        let first = server.requests().iter().position(|r| r.path == "/v1/ingest/transcript").unwrap();
+        assert!(server.requests()[..first].iter().any(|r| r.path == "/sys1/upload"));
+        let start = testing::call(&dir, "sys1", 102).call.start_time;
+        let sent: Vec<Value> =
+            server.requests().iter().filter(|r| r.path == "/v1/ingest/transcript").map(|r| serde_json::from_slice(&r.body).unwrap()).collect();
+        assert!(sent.iter().any(|v| v["startedAt"] == start * 1000), "the start its upload gave: {sent:?}");
+    }
+
+    #[test]
+    fn a_transcript_goes_wherever_its_call_did() {
+        let (dir, server) = (testing::temp_dir("openmhz-said-sites"), MockServer::start(|_| (200, "{}".into())));
+        let mut h = testing::hello(&dir, json!({ "server": server.url() }));
+        h.systems[0].config = json!({ "apiKey": "main" });
+        h.systems[0].sites = vec![
+            SiteInfo { id: 7, name: "north".into(), config: Value::Null },
+            SiteInfo { id: 8, name: "south".into(), config: json!({ "apiKey": "southkey" }) },
+        ];
+        let mut c = testing::call(&dir, "sys1", 101);
+        c.call.transmission_id = "sys1-101".into();
+        c.call.copies = [(7, "north"), (8, "south")].map(|(site_id, site)| CallCopy { site_id, site: site.into(), ..Default::default() }).into();
+        testing::run::<OpenMhz>([HostMessage::Hello(h), HostMessage::CallConcluded(c), said(101, "Hi.")]);
+        assert_eq!(transcripts(&server), [("main".into(), 101, "Hi.".into()), ("southkey".into(), 101, "Hi.".into())]);
+    }
+
+    /// A server still filing the call is asked again; what's left when recording stops goes next time.
+    #[test]
+    fn a_transcript_waits_for_its_call_and_for_the_server() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        let dir = testing::temp_dir("openmhz-said-later");
+        let answer = Arc::new(AtomicU16::new(404));
+        let a = answer.clone();
+        let server = MockServer::start(move |req| match (req.path.as_str(), a.load(Ordering::SeqCst)) {
+            ("/v1/ingest/transcript", 404) => (404, json!({ "error": { "code": "call_not_found", "message": "x" } }).to_string()),
+            ("/v1/ingest/transcript", status) => (status, "{}".into()),
+            _ => (200, "{}".into()),
+        });
+        let start = || hello(&dir, server.url(), json!({ "apiKey": "good" }));
+        testing::run::<OpenMhz>([start(), heard(&dir, 101), said(101, "Later."), heard(&dir, 102)]);
+        assert_eq!(transcripts(&server).len(), 1);
+        answer.store(503, Ordering::SeqCst);
+        testing::run::<OpenMhz>([start()]);
+        assert_eq!(transcripts(&server).len(), 2);
+        // Call 102 went up two runs ago: its transcript still finds it.
+        answer.store(200, Ordering::SeqCst);
+        testing::run::<OpenMhz>([start(), said(102, "Much later.")]);
+        assert_eq!(transcripts(&server)[2..], [("good".into(), 101, "Later.".into()), ("good".into(), 102, "Much later.".into())]);
+        testing::run::<OpenMhz>([start()]);
+        assert_eq!(transcripts(&server).len(), 4, "each taken once");
+        let kept = std::fs::read_to_string(dir.join("data/transcripts.json")).unwrap();
+        assert!(!kept.contains("good"), "no API key on disk: {kept}");
+    }
+
+    /// The original trunk-server has no such address: asked once, and calls upload as ever.
+    #[test]
+    fn a_server_that_takes_no_transcripts() {
+        let (dir, server) = (testing::temp_dir("openmhz-said-404"), openmhz_without_more());
+        let out = testing::run::<OpenMhz>([
+            hello(&dir, server.url(), json!({ "apiKey": "good" })),
+            heard(&dir, 101),
+            heard(&dir, 102),
+            said(101, "a"),
+            said(102, "b"),
+        ]);
+        assert!(out.results().iter().all(|r| r.1 == Outcome::Ok));
+        assert_eq!(transcripts(&server).len(), 1);
+        assert_eq!(out.logs().iter().filter(|l| l.1.contains("doesn't take transcripts")).count(), 1, "{:?}", out.logs());
+    }
+
+    fn openmhz_without_more() -> MockServer {
+        MockServer::start(|req| if req.path.starts_with("/v1/") { (404, "Cannot POST".into()) } else { (200, String::new()) })
+    }
+
+    #[test]
+    fn transcripts_can_be_turned_off() {
+        let (dir, server) = (testing::temp_dir("openmhz-said-off"), MockServer::start(|_| (200, "{}".into())));
+        let mut h = testing::hello(&dir, json!({ "server": server.url(), "transcripts": false }));
+        h.systems[0].config = json!({ "apiKey": "good" });
+        testing::run::<OpenMhz>([HostMessage::Hello(h), heard(&dir, 101), said(101, "Hi.")]);
+        assert!(transcripts(&server).is_empty());
+        assert!(!dir.join("data/transcripts.json").exists());
     }
 
     #[test]
@@ -706,7 +866,7 @@ mod tests {
         // What a system can set again is one of its settings.
         assert!(m.system_overrides.iter().all(|k| m.config.as_ref().unwrap()["properties"].get(k).is_some()), "{:?}", m.system_overrides);
         // The server is the copy's: a system that needs another is another copy.
-        assert_eq!(m.system_overrides, ["minUploadS", "systemDetails", "healthReports"]);
+        assert_eq!(m.system_overrides, ["minUploadS", "systemDetails", "healthReports", "transcripts"]);
     }
 
     #[test]

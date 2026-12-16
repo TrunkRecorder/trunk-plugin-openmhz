@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::report::Report;
-use serde_json::json;
+use crate::transcripts::Answer;
+use serde_json::{Value, json};
+use trunk_recorder_plugin::health::Failure;
 use trunk_recorder_plugin::{Attempt, CallRecord, Multipart};
 
 pub struct Uploader {
@@ -13,11 +15,15 @@ pub struct Uploader {
     server: String,
 }
 
-/// How telling a server what a system is went.
+/// How telling a server something went.
 pub enum Told {
     Yes,
     /// It won't take it: no use trying again.
     No,
+    /// It won't take the key.
+    Refused,
+    /// It has no place for such a thing.
+    NotThere,
     Later,
 }
 
@@ -58,6 +64,33 @@ impl Uploader {
             Ok(408 | 429 | 500..) | Err(_) => Told::Later,
             Ok(_) => Told::No,
         }
+    }
+
+    /// Send what was said in a call ([`crate::transcripts`]).
+    pub fn transcript(&self, api_key: &str, body: &Value) -> Answer {
+        let url = format!("{}/v1/ingest/transcript", self.server);
+        let body = serde_json::to_vec(body).unwrap_or_default();
+        let r = self.agent.post(&url).header("Content-Type", "application/json").header("Authorization", format!("Bearer {api_key}")).send(&body);
+        let mut r = match r {
+            Ok(r) => r,
+            Err(e) => return Answer::Told(Told::Later, e.to_string()),
+        };
+        let status = r.status().as_u16();
+        let text = r.body_mut().read_to_string().unwrap_or_default();
+        let error = serde_json::from_str::<Value>(&text).map(|v| v["error"].clone()).unwrap_or_default();
+        if error["code"] == "call_not_found" {
+            return Answer::NoCall;
+        }
+        let what: String = error["message"].as_str().unwrap_or("").chars().take(200).collect();
+        let why = if what.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {what}") };
+        let told = match Failure::from_status(status, None) {
+            None => Told::Yes,
+            Some(f) if f.retry() => Told::Later,
+            Some(Failure::Refused) => Told::Refused,
+            Some(Failure::NotThere) => Told::NotThere,
+            Some(_) => Told::No,
+        };
+        Answer::Told(told, why)
     }
 
     pub fn upload(&self, u: &Upload) -> Attempt {
