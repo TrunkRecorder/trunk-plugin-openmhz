@@ -10,7 +10,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, System, TalkgroupFilter, Talkgroups, Topic, format,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Report, Setup, System, TalkgroupFilter, Talkgroups, Topic, format,
 };
 
 use upload::{Upload, Uploader};
@@ -59,9 +59,6 @@ struct SystemConfig {
 
 /// Where a system's calls go.
 struct Target {
-    /// The queue's lane for its server: its host ("" for OpenMHz's own).
-    lane: String,
-    uploader: Arc<Uploader>,
     filter: TalkgroupFilter,
     /// The system, with its settings and its sites' ([`System::targets`]).
     system: System<Config, SystemConfig>,
@@ -78,12 +75,11 @@ struct OpenMhz {
     queue: CallQueue,
 }
 
-/// Uploads worked on at once, for each server. Every system sending to the
-/// same server shares them: at 4800 calls an hour, the SDK's 2 would leave
+/// Uploads worked on at once. Every system shares them: at 4800 calls an hour, the SDK's 2 would leave
 /// each upload (its audio included) 1.5 s before calls start to wait.
 const UPLOAD_THREADS: usize = 4;
 
-/// A server's lane in the queue, and the name it goes by on the dashboard
+/// The server's lane in the queue, and the name it goes by on the dashboard
 /// ("OpenMHz at <host>"): OpenMHz's own is just "OpenMHz".
 fn lane_of(server: &str) -> String {
     if server == DEFAULT_SERVER {
@@ -102,8 +98,9 @@ impl Plugin for OpenMhz {
             subscribe: vec![Topic::CallConcluded],
             audio_formats: vec![format::M4A.into()],
             homepage: "https://openmhz.com".into(),
-            // A system can upload to another server (one of its own), and set its own shortest call.
-            system_overrides: vec!["server".into(), "minUploadS".into()],
+            // A system can set its own shortest call. The server is the copy's: a system
+            // that sends to another server is another copy of the plugin.
+            system_overrides: vec!["minUploadS".into()],
             // A site that's an OpenMHz system of its own.
             site_overrides: vec!["apiKey".into(), "systemName".into()],
             ..trunk_recorder_plugin::manifest!()
@@ -115,8 +112,14 @@ impl Plugin for OpenMhz {
         if !setup.has_format(format::M4A) {
             return Err("No M4A encoder: install ffmpeg, then Start again".into());
         }
-        // One uploader for each server (a system can name a server of its own).
-        let mut uploaders: HashMap<String, Arc<Uploader>> = HashMap::new();
+        // One server for the copy (a system that needs another is another copy).
+        let server = setup.config.server.trim().trim_end_matches('/').to_string();
+        if !(server.starts_with("https://") || server.starts_with("http://")) {
+            return Err(format!("Upload server: a web address (https://…), not \"{server}\""));
+        }
+        let uploader = Arc::new(Uploader::new(&server));
+        let lane = lane_of(&server);
+        let to = if lane.is_empty() { String::new() } else { format!(" to {lane}") };
         // By short name, and the name of each system id: a call finds its system by id, the same
         // after a rename (one saved by a recorder before ids, by short name).
         let mut targets: HashMap<String, Target> = HashMap::new();
@@ -128,15 +131,8 @@ impl Plugin for OpenMhz {
             if node(c, &s.short_name).is_none() && sites.is_empty() {
                 continue;
             }
-            let server = s.settings.server.trim().trim_end_matches('/').to_string();
-            if !(server.starts_with("https://") || server.starts_with("http://")) {
-                return Err(format!("Upload server: a web address (https://…), not \"{server}\""));
-            }
-            let uploader = uploaders.entry(server.clone()).or_insert_with(|| Arc::new(Uploader::new(&server))).clone();
             let filter = c.talkgroups.filter_for(&s.short_name)?;
             let filtered = if filter.is_empty() { String::new() } else { format!(", talkgroups: {}", filter.describe()) };
-            let lane = lane_of(&server);
-            let to = if lane.is_empty() { String::new() } else { format!(" to {lane}") };
             match node(c, &s.short_name) {
                 Some((name, key)) => host.info(format!("uploading {}{to} as {name} (key …{}){filtered}", s.short_name, last2(key))),
                 None => host.info(format!("uploading {}{to} only from its sites with an OpenMHz system of their own{filtered}", s.short_name)),
@@ -147,59 +143,60 @@ impl Plugin for OpenMhz {
             if s.id != 0 {
                 names.insert(s.id, s.short_name.clone());
             }
-            targets.insert(s.short_name.clone(), Target { lane, uploader, filter, system: s });
+            targets.insert(s.short_name.clone(), Target { filter, system: s });
         }
         if targets.is_empty() {
             return Err("No system has an API key: add one on its card in Setup".into());
         }
-        // Each server is a lane of the queue: one that's down holds up no other.
         let targets = Arc::new(targets);
-        let lanes = targets.clone();
         let opts = QueueOptions { threads: UPLOAD_THREADS, noun: "upload", endpoint: Some("OpenMHz".into()), ..QueueOptions::saved_in(&data_dir) };
         let names = Arc::new(names);
         // A call's system: by its id, else (a call from before ids) its short name.
         let of = move |call: &ConcludedCall| names.get(&call.call.system_id).cloned().unwrap_or_else(|| call.call.short_name.clone());
-        let lane_of_call = of.clone();
-        let lane = move |call: &ConcludedCall| lanes.get(&lane_of_call(call)).map(|t| t.lane.clone()).unwrap_or_default();
         // A call's own details, which its reason leaves out.
         let log = host.clone();
-        let queue = CallQueue::start_by(host, opts, lane, move |call: &ConcludedCall| {
-            let Some(t) = targets.get(&of(call)) else {
-                return Attempt::Skip("no API key for this system".into());
-            };
-            if !t.filter.passes(call.call.talkgroup) {
-                log.info(format!("{}: talkgroup {} isn't uploaded (talkgroup filter)", call.path, call.call.talkgroup));
-                return Attempt::Skip("talkgroup filter".into());
-            }
-            // An OpenMHz call is its audio: one with none (kept by "Keep calls with no audio"), or too little, stays local.
-            if !call.call.has_audio() {
-                return Attempt::Skip("no audio".into());
-            }
-            let min_s = t.system.settings.min_upload_s;
-            if (call.call.audio_ms() as f64) < min_s * 1000.0 {
-                return Attempt::Skip(format!("shorter than {min_s} s"));
-            }
-            let Some(m4a) = &call.files.m4a else {
-                return Attempt::Fail("no M4A for this call".into());
-            };
-            // Each OpenMHz system the sites that heard it send to, once (a site's named as the site unless given a name).
-            let mut nodes: Vec<(&str, &str)> = Vec::new();
-            for d in t.system.targets(&call.call) {
-                let name = d.site.map_or(t.system.short_name.as_str(), |s| s.name.as_str());
-                if let Some(n) = node(d.config, name).filter(|n| !nodes.contains(n)) {
-                    nodes.push(n);
+        let queue = CallQueue::start_by(
+            host,
+            opts,
+            move |_| lane.clone(),
+            move |call: &ConcludedCall| {
+                let Some(t) = targets.get(&of(call)) else {
+                    return Attempt::Skip("no API key for this system".into());
+                };
+                if !t.filter.passes(call.call.talkgroup) {
+                    log.info(format!("{}: talkgroup {} isn't uploaded (talkgroup filter)", call.path, call.call.talkgroup));
+                    return Attempt::Skip("talkgroup filter".into());
                 }
-            }
-            if nodes.is_empty() {
-                return Attempt::Skip("none of the sites that heard it has an OpenMHz system".into());
-            }
-            Attempt::together(nodes.into_iter().map(|(system, api_key)| t.uploader.upload(&Upload { system, api_key, call: &call.call, audio: m4a })))
-        });
+                // An OpenMHz call is its audio: one with none (kept by "Keep calls with no audio"), or too little, stays local.
+                if !call.call.has_audio() {
+                    return Attempt::Skip("no audio".into());
+                }
+                let min_s = t.system.settings.min_upload_s;
+                if (call.call.audio_ms() as f64) < min_s * 1000.0 {
+                    return Attempt::Skip(format!("shorter than {min_s} s"));
+                }
+                let Some(m4a) = &call.files.m4a else {
+                    return Attempt::Fail("no M4A for this call".into());
+                };
+                // Each OpenMHz system the sites that heard it send to, once (a site's named as the site unless given a name).
+                let mut nodes: Vec<(&str, &str)> = Vec::new();
+                for d in t.system.targets(&call.call) {
+                    let name = d.site.map_or(t.system.short_name.as_str(), |s| s.name.as_str());
+                    if let Some(n) = node(d.config, name).filter(|n| !nodes.contains(n)) {
+                        nodes.push(n);
+                    }
+                }
+                if nodes.is_empty() {
+                    return Attempt::Skip("none of the sites that heard it has an OpenMHz system".into());
+                }
+                Attempt::together(nodes.into_iter().map(|(system, api_key)| uploader.upload(&Upload { system, api_key, call: &call.call, audio: m4a })))
+            },
+        );
         Ok(OpenMhz { queue })
     }
 
-    fn call_concluded(&mut self, call: ConcludedCall) {
-        self.queue.push(call);
+    fn call_concluded(&mut self, call: ConcludedCall) -> Report {
+        self.queue.push(call)
     }
 
     fn shutdown(&mut self, grace: Duration) {
@@ -449,6 +446,8 @@ mod tests {
         assert_eq!(s["x-order"], json!(["apiKey", "systemName", "talkgroupMode", "talkgroupAllow", "talkgroupDeny"]));
         // What a system can set again is one of its settings.
         assert!(m.system_overrides.iter().all(|k| m.config.as_ref().unwrap()["properties"].get(k).is_some()), "{:?}", m.system_overrides);
+        // The server is the copy's: a system that needs another is another copy.
+        assert_eq!(m.system_overrides, ["minUploadS"]);
     }
 
     #[test]
@@ -473,14 +472,14 @@ mod tests {
     #[test]
     fn systems_without_a_key_are_skipped() {
         let (dir, server) = (testing::temp_dir("openmhz"), openmhz());
-        let call = testing::call(&dir, "sys2", 5);
+        let mut call = testing::call(&dir, "sys2", 5);
+        call.call.system_id = 2;
         let out = testing::run::<OpenMhz>([hello(&dir, server.url(), json!({ "apiKey": "good" })), HostMessage::CallConcluded(call)]);
         assert_eq!(out.results()[0].1, Outcome::Skipped);
         assert!(server.requests().is_empty());
     }
 
-    /// A system can send its calls to a server of its own, with an endpoint
-    /// status of its own; OpenMHz's own server is just "OpenMHz".
+    /// A system sets its own shortest upload; the server is the copy's.
     #[test]
     fn a_system_sets_its_own_shortest_upload() {
         let (dir, server) = (testing::temp_dir("openmhz-min-own"), openmhz());
@@ -488,6 +487,7 @@ mod tests {
         h.systems[0].config = json!({ "apiKey": "good" });
         h.systems.push(SystemInfo {
             index: 1,
+            id: 2,
             short_name: "sys2".into(),
             kind: SystemKind::P25,
             config: json!({ "apiKey": "good", "systemName": "sys1" }),
@@ -499,6 +499,7 @@ mod tests {
             HostMessage::CallConcluded(testing::call(&dir, "sys1", 101)),
             HostMessage::CallConcluded({
                 let mut c = testing::call(&dir, "sys2", 202);
+                c.call.system_id = 2;
                 c.call.call_length_ms = 1500;
                 c
             }),
@@ -507,33 +508,9 @@ mod tests {
         results.sort_by(|a, b| a.0.cmp(&b.0));
         let outcomes: Vec<Outcome> = results.into_iter().map(|r| r.1).collect();
         assert_eq!(outcomes, [Outcome::Ok, Outcome::Skipped]);
-    }
-
-    #[test]
-    fn a_system_overrides_the_server() {
-        let (dir, main, own) = (testing::temp_dir("openmhz"), openmhz(), openmhz());
-        let mut h = testing::hello(&dir, json!({ "server": main.url() }));
-        h.systems[0].config = json!({ "apiKey": "good" });
-        h.systems.push(SystemInfo {
-            index: 1,
-            short_name: "sys2".into(),
-            kind: SystemKind::P25,
-            config: json!({ "apiKey": "good", "systemName": "sys1" }),
-            settings: json!({ "server": own.url() }),
-            ..Default::default()
-        });
-        let out = testing::run::<OpenMhz>([
-            HostMessage::Hello(h),
-            HostMessage::CallConcluded(testing::call(&dir, "sys1", 101)),
-            HostMessage::CallConcluded(testing::call(&dir, "sys2", 202)),
-        ]);
-        assert!(out.results().iter().all(|r| r.1 == Outcome::Ok), "{:?}", out.results());
-        assert_eq!((main.requests().len(), own.requests().len()), (1, 1));
-        let mut names: Vec<String> = out.metrics().last().unwrap().endpoints.iter().map(|e| e.name.clone()).collect();
-        let mut want = [main.url(), own.url()].map(|u| format!("OpenMHz at {}", lane_of(u)));
-        names.sort();
-        want.sort();
-        assert_eq!(names, want);
+        // Every upload goes to the copy's server.
+        assert_eq!(server.requests().len(), 1);
         assert_eq!(lane_of(DEFAULT_SERVER), "");
+        assert_eq!(lane_of("http://127.0.0.1:9/x"), "127.0.0.1:9");
     }
 }

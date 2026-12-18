@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0]
+
+- **One server for each copy of the plugin.** A system can no longer set its own **Upload server**: a system
+  that sends to another server is another copy of the plugin (Trunk Recorder Pro's plugin copies,
+  trunk-recorder-pro#434). **Shortest upload** can still be set for a system; the API key and the name on
+  OpenMHz stay per system and per site. A system that had its own server in an older setup uses the copy's.
+- Built with the trunk-recorder-plugin SDK 0.24.0. Needs the Trunk Recorder Pro release with plugin copies.
+
 ## [0.2.2]
 
 - Built with trunk-recorder-plugin 0.22.0, which tells a call's sites as its `copies`. A call heard on
