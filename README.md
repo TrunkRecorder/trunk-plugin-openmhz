@@ -19,8 +19,8 @@ It does what Trunk Recorder's built-in OpenMHz uploader does.
 
 | Setting | |
 |---|---|
-| **Upload server** | Leave it as it is, unless you run your own OpenMHz server. A system can send to another (its *shared settings* on its card in Setup). |
-| **Shortest upload, s** | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own, like the server. |
+| **Upload server** | Leave it as it is, unless you run your own OpenMHz server. One server for each copy of the plugin: to send a system to another server, add another copy. |
+| **Shortest upload, s** | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own. |
 
 For each system:
 
