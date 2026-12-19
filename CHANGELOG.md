@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0]
+
+- **Tells your own server what each system is.** As a system's control channel says it, the plugin sends a
+  server other than OpenMHz.com the kind of system (P25, SmartNet, …) and its identity (P25's WACN and System ID, SmartNet's
+  System ID, NXDN's RAN and system), so you needn't enter them when you sign up there. Trunk Server
+  Pro takes it; a server that doesn't (the original trunk-server) is asked once each time recording starts. Turn it
+  off with **Send system details**.
+- **Health reports to your own server.** Every 5 minutes, how well the recorder hears each system it uploads,
+  as the Broadcastify Calls plugin sends: control channel, calls missed, voice lost, radios. Trunk Server Pro shows
+  them on the feed's page. A server that doesn't take them is asked less and less often. Turn them off with
+  **Send health reports**.
+- **Transcripts to your own server.** With a plugin that transcribes calls (Transcribe, Whisper), what it heard
+  in each call you upload goes to the server too, once the call is up: uploads don't wait for it. Trunk Server Pro
+  shows it under the call, searches it and alerts on it. A server that doesn't take them is asked once each time
+  recording starts. Turn it off with **Send transcripts**.
+- None of these is ever sent to OpenMHz.com. Uploads there are exactly as before. While the server is OpenMHz.com,
+  Trunk Recorder Pro shows the three switched off and greyed (`x-enabled-when`; its release after 0.8.0), and they
+  are the copy's alone: a system can't set them again. A system can still set its own **Shortest upload**.
+
 ## [0.3.0]
 
 - **One server for each copy of the plugin.** A system can no longer set its own **Upload server**: a system

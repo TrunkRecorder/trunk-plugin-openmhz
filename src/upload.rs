@@ -4,12 +4,27 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::json;
+use crate::report::Report;
+use crate::transcripts::Answer;
+use serde_json::{Value, json};
+use trunk_recorder_plugin::health::Failure;
 use trunk_recorder_plugin::{Attempt, CallRecord, Multipart};
 
 pub struct Uploader {
     agent: ureq::Agent,
     server: String,
+}
+
+/// How telling a server something went.
+pub enum Told {
+    Yes,
+    /// It won't take it: no use trying again.
+    No,
+    /// It won't take the key.
+    Refused,
+    /// It has no place for such a thing.
+    NotThere,
+    Later,
 }
 
 /// What OpenMHz needs to know about a call, besides its audio.
@@ -20,16 +35,62 @@ pub struct Upload<'a> {
     pub audio: &'a Path,
 }
 
+pub fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        // OpenMHz answers refusals with a 500 and a message: read it.
+        .http_status_as_error(false)
+        .user_agent(concat!("trunk-pro-openmhz/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
 impl Uploader {
     pub fn new(server: &str) -> Uploader {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            // OpenMHz answers refusals with a 500 and a message: read it.
-            .http_status_as_error(false)
-            .user_agent(concat!("trunk-pro-openmhz/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        Uploader { agent, server: server.trim_end_matches('/').to_string() }
+        Uploader { agent: agent(Duration::from_secs(60)), server: server.trim_end_matches('/').to_string() }
+    }
+
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// Say what the system with this key is ([`crate::report`]).
+    pub fn tell(&self, api_key: &str, report: &Report) -> Told {
+        let url = format!("{}/v1/ingest/system", self.server);
+        let body = serde_json::to_vec(report).unwrap_or_default();
+        let r = self.agent.post(&url).header("Content-Type", "application/json").header("Authorization", format!("Bearer {api_key}")).send(&body);
+        match r.map(|r| r.status().as_u16()) {
+            Ok(200..=299) => Told::Yes,
+            Ok(408 | 429 | 500..) | Err(_) => Told::Later,
+            Ok(_) => Told::No,
+        }
+    }
+
+    /// Send what was said in a call ([`crate::transcripts`]).
+    pub fn transcript(&self, api_key: &str, body: &Value) -> Answer {
+        let url = format!("{}/v1/ingest/transcript", self.server);
+        let body = serde_json::to_vec(body).unwrap_or_default();
+        let r = self.agent.post(&url).header("Content-Type", "application/json").header("Authorization", format!("Bearer {api_key}")).send(&body);
+        let mut r = match r {
+            Ok(r) => r,
+            Err(e) => return Answer::Told(Told::Later, e.to_string()),
+        };
+        let status = r.status().as_u16();
+        let text = r.body_mut().read_to_string().unwrap_or_default();
+        let error = serde_json::from_str::<Value>(&text).map(|v| v["error"].clone()).unwrap_or_default();
+        if error["code"] == "call_not_found" {
+            return Answer::NoCall;
+        }
+        let what: String = error["message"].as_str().unwrap_or("").chars().take(200).collect();
+        let why = if what.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {what}") };
+        let told = match Failure::from_status(status, None) {
+            None => Told::Yes,
+            Some(f) if f.retry() => Told::Later,
+            Some(Failure::Refused) => Told::Refused,
+            Some(Failure::NotThere) => Told::NotThere,
+            Some(_) => Told::No,
+        };
+        Answer::Told(told, why)
     }
 
     pub fn upload(&self, u: &Upload) -> Attempt {
