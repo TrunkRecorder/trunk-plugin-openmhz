@@ -24,6 +24,11 @@ use upload::{Upload, Uploader};
 
 pub const DEFAULT_SERVER: &str = "https://api.openmhz.com";
 
+/// An address of OpenMHz.com, as a pattern the recorder's form reads (letters of either case): what
+/// [`own_server`] says isn't the user's own. While the server matches it, the form shows what only
+/// an own server takes (system details, health reports, transcripts) switched off, not to be set.
+const OPENMHZ_COM: &str = r"^\s*([a-z][a-z0-9+.-]*://)?([^/?#]*@)?(api\.|www\.)?openmhz\.com\.?(:[^/?#]*)?([/?#].*)?$";
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 struct Config {
@@ -40,15 +45,18 @@ struct Config {
     min_upload_s: f64,
     /// Send system details
     ///
-    /// The kind of system and its IDs, to your own server · never sent to OpenMHz.com
+    /// The kind of system and its IDs
+    #[schemars(extend("x-enabled-when" = {"server": {"not": {"pattern": OPENMHZ_COM}}}))]
     system_details: bool,
     /// Send health reports
     ///
-    /// Every 5 minutes, how well each system is heard, to your own server · never sent to OpenMHz.com
+    /// Every 5 minutes, how well each system is heard
+    #[schemars(extend("x-enabled-when" = {"server": {"not": {"pattern": OPENMHZ_COM}}}))]
     health_reports: bool,
     /// Send transcripts
     ///
-    /// What another plugin heard said in each call, to your own server · never sent to OpenMHz.com
+    /// What another plugin heard said in each call
+    #[schemars(extend("x-enabled-when" = {"server": {"not": {"pattern": OPENMHZ_COM}}}))]
     transcripts: bool,
 }
 
@@ -127,7 +135,8 @@ impl Plugin for OpenMhz {
             homepage: "https://openmhz.com".into(),
             // A system can set its own shortest call, and whether its details, health and transcripts are sent.
             // The server is the copy's: a system that sends to another server is another copy of the plugin.
-            system_overrides: vec!["minUploadS".into(), "systemDetails".into(), "healthReports".into(), "transcripts".into()],
+            // What only an own server takes is the copy's alone, as its server is: not a system's to set again.
+            system_overrides: vec!["minUploadS".into()],
             // A site that's an OpenMHz system of its own.
             site_overrides: vec!["apiKey".into(), "systemName".into()],
             ..trunk_recorder_plugin::manifest!()
@@ -458,6 +467,8 @@ mod tests {
 
     #[test]
     fn openmhz_com_however_its_written() {
+        // (As the form reads it: letters of either case.)
+        let openmhz_com = regex::RegexBuilder::new(OPENMHZ_COM).case_insensitive(true).build().unwrap();
         for s in [
             DEFAULT_SERVER,
             "http://api.openmhz.com",
@@ -468,11 +479,13 @@ mod tests {
             "https://u:p@api.openmhz.com",
         ] {
             assert!(!own_server(s), "{s}");
+            assert!(openmhz_com.is_match(s), "the form's pattern: {s}");
             let c = Config { server: s.into(), ..Default::default() };
             assert!(!sends_details(&c) && !sends_health(&c) && !sends_transcripts(&c), "{s}");
         }
         for s in ["http://localhost:3000", "https://radio.example/openmhz.com", "https://notopenmhz.com", "https://api.openmhz.com.example"] {
             assert!(own_server(s), "{s}");
+            assert!(!openmhz_com.is_match(s), "the form's pattern: {s}");
         }
     }
 
@@ -866,7 +879,14 @@ mod tests {
         // What a system can set again is one of its settings.
         assert!(m.system_overrides.iter().all(|k| m.config.as_ref().unwrap()["properties"].get(k).is_some()), "{:?}", m.system_overrides);
         // The server is the copy's: a system that needs another is another copy.
-        assert_eq!(m.system_overrides, ["minUploadS", "systemDetails", "healthReports", "transcripts"]);
+        // The server is the copy's: a system that needs another is another copy. So is what only an own server takes.
+        assert_eq!(m.system_overrides, ["minUploadS"]);
+        // Those can be set only while the server isn't OpenMHz.com: the form is told so.
+        let props = &m.config.as_ref().unwrap()["properties"];
+        for k in ["systemDetails", "healthReports", "transcripts"] {
+            assert_eq!(props[k]["x-enabled-when"], json!({ "server": { "not": { "pattern": OPENMHZ_COM } } }), "{k}");
+        }
+        assert!(props["minUploadS"].get("x-enabled-when").is_none());
     }
 
     #[test]

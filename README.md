@@ -20,10 +20,10 @@ It does what Trunk Recorder's built-in OpenMHz uploader does.
 | Setting | |
 |---|---|
 | **Upload server** | Leave it as it is, unless you run your own OpenMHz server. One server for each copy of the plugin: to send a system to another server, add another copy. |
-| **Shortest upload, s** | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own. |
-| **Send system details** | On: tells your own server what each system is (see below). OpenMHz.com is never sent this. A system can set its own. |
-| **Send health reports** | On: every 5 minutes, tells your own server how well each system is heard (see [Health reports](#health-reports)). OpenMHz.com is never sent this. A system can set its own. |
-| **Send transcripts** | On: sends your own server what was said in each call, when another plugin transcribes them (see [Transcripts](#transcripts)). OpenMHz.com is never sent this. A system can set its own. |
+| **Shortest upload** (seconds) | Calls with less audio than this stay in your recordings and aren't uploaded. `0` (the default) uploads every call that has audio. A system can set its own. |
+| **Send system details** | On: tells your own server what each system is (see below). For your own server only: while the server is OpenMHz.com it is shown switched off and can't be set. The same for every system of the copy. |
+| **Send health reports** | On: every 5 minutes, tells your own server how well each system is heard (see [Health reports](#health-reports)). For your own server only: while the server is OpenMHz.com it is shown switched off and can't be set. The same for every system of the copy. |
+| **Send transcripts** | On: sends your own server what was said in each call, when another plugin transcribes them (see [Transcripts](#transcripts)). For your own server only: while the server is OpenMHz.com it is shown switched off and can't be set. The same for every system of the copy. |
 
 For each system:
 

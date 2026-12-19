@@ -15,7 +15,9 @@
   in each call you upload goes to the server too, once the call is up: uploads don't wait for it. Trunk Server Pro
   shows it under the call, searches it and alerts on it. A server that doesn't take them is asked once each time
   recording starts. Turn it off with **Send transcripts**.
-- None of these is ever sent to OpenMHz.com. Uploads there are exactly as before.
+- None of these is ever sent to OpenMHz.com. Uploads there are exactly as before. While the server is OpenMHz.com,
+  Trunk Recorder Pro shows the three switched off and greyed (`x-enabled-when`; its release after 0.8.0), and they
+  are the copy's alone: a system can't set them again. A system can still set its own **Shortest upload**.
 
 ## [0.3.0]
 
