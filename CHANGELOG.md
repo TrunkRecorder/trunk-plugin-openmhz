@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1]
+
+- **Stopping during a long upload no longer loses the calls waiting behind it.** They are saved, with the one being
+  sent, and go out at the next start. A call can be sent twice if the plugin ends just as the server takes it.
+- A server that asks for a very long wait (`Retry-After`) no longer crashes the plugin: a day is the most it takes.
+- Built with trunk-recorder-plugin 0.28.0. It works with the same Trunk Recorder Pro releases as 0.4.0.
+
 ## [0.4.0]
 
 - **Tells your own server what each system is.** As a system's control channel says it, the plugin sends a
